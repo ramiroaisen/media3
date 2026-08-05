@@ -24,6 +24,7 @@ import android.content.IntentFilter;
 import android.database.Cursor;
 import android.net.Uri;
 import androidx.media3.common.util.BackgroundExecutor;
+import androidx.media3.common.util.Log;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -59,10 +60,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
     backgroundExecutor.execute(
         () -> {
           IntentFilter intentFilter = new IntentFilter(BROADCAST_INTENT);
-          if (SDK_INT >= 33) {
-            this.context.registerReceiver(changeReceiver, intentFilter, Context.RECEIVER_EXPORTED);
-          } else {
-            this.context.registerReceiver(changeReceiver, intentFilter);
+          // RADIOTUNE PATCH: registerReceiver throws IllegalStateException when the
+          // process has hit the 1000-receiver cap (androidx/media#3158 receiver
+          // exhaustion). Losing Android Auto connection-state updates is preferable
+          // to a fatal crash.
+          try {
+            if (SDK_INT >= 33) {
+              this.context.registerReceiver(
+                  changeReceiver, intentFilter, Context.RECEIVER_EXPORTED);
+            } else {
+              this.context.registerReceiver(changeReceiver, intentFilter);
+            }
+          } catch (RuntimeException e) {
+            Log.w("AndroidAutoConnObs", "registerReceiver failed", e);
           }
           updateConnectionState();
         });
@@ -73,7 +83,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
     if (isReleased.getAndSet(true)) {
       return;
     }
-    backgroundExecutor.execute(() -> context.unregisterReceiver(changeReceiver));
+    backgroundExecutor.execute(
+        () -> {
+          // RADIOTUNE PATCH: if the paired register call above failed, this receiver
+          // was never registered and unregisterReceiver throws IllegalArgumentException.
+          try {
+            context.unregisterReceiver(changeReceiver);
+          } catch (RuntimeException e) {
+            Log.w("AndroidAutoConnObs", "unregisterReceiver failed", e);
+          }
+        });
   }
 
   /** Returns whether the device is currently connected to Android Auto. */

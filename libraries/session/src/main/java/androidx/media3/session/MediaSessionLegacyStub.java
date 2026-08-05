@@ -458,7 +458,15 @@ import org.checkerframework.checker.initialization.qual.Initialized;
       }
     }
     if (runtimeBroadcastReceiver != null) {
-      sessionImpl.getContext().unregisterReceiver(runtimeBroadcastReceiver);
+      // RADIOTUNE PATCH: the paired Util.registerReceiverNotExported call may have
+      // failed under receiver exhaustion (androidx/media#3158), in which case this
+      // receiver was never registered and unregisterReceiver throws
+      // IllegalArgumentException.
+      try {
+        sessionImpl.getContext().unregisterReceiver(runtimeBroadcastReceiver);
+      } catch (RuntimeException e) {
+        Log.w(TAG, "unregisterReceiver failed", e);
+      }
     }
     if (androidAutoObserver != null) {
       androidAutoObserver.release();

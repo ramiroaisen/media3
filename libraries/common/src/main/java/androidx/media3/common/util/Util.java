@@ -274,10 +274,19 @@ public final class Util {
   @Nullable
   public static Intent registerReceiverNotExported(
       Context context, @Nullable BroadcastReceiver receiver, IntentFilter filter) {
-    if (Build.VERSION.SDK_INT < 33) {
-      return context.registerReceiver(receiver, filter);
-    } else {
-      return context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+    // RADIOTUNE PATCH: registerReceiver throws IllegalStateException when the process
+    // has hit the 1000-receiver cap (androidx/media#3158 receiver exhaustion). All
+    // callers already handle a null sticky intent; losing the receiver is preferable
+    // to a fatal crash.
+    try {
+      if (Build.VERSION.SDK_INT < 33) {
+        return context.registerReceiver(receiver, filter);
+      } else {
+        return context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+      }
+    } catch (RuntimeException e) {
+      Log.w("Util", "registerReceiver failed", e);
+      return null;
     }
   }
 

@@ -31,6 +31,7 @@ import android.os.Handler;
 import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.audio.AudioManagerCompat;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.util.SpatializerWrapper;
@@ -171,12 +172,22 @@ public final class AudioCapabilitiesReceiver {
       spatializer =
           new SpatializerWrapper(context, this::updateCurrentAudioCapabilities, deviceIsTv);
     }
-    Intent stickyIntent =
-        context.registerReceiver(
-            hdmiAudioPlugBroadcastReceiver,
-            new IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG),
-            /* broadcastPermission= */ null,
-            handler);
+    // RADIOTUNE PATCH: registerReceiver throws IllegalStateException when the process
+    // has hit the 1000-receiver cap (androidx/media#3158 receiver exhaustion). A null
+    // sticky intent is a supported input downstream; losing HDMI plug updates is
+    // preferable to a fatal crash.
+    Intent stickyIntent;
+    try {
+      stickyIntent =
+          context.registerReceiver(
+              hdmiAudioPlugBroadcastReceiver,
+              new IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG),
+              /* broadcastPermission= */ null,
+              handler);
+    } catch (RuntimeException e) {
+      Log.w("AudioCapsReceiver", "registerReceiver failed", e);
+      stickyIntent = null;
+    }
     List<Integer> spatializerChannelMasks = getSpatializerChannelMasks();
     audioCapabilities =
         AudioCapabilities.getCapabilitiesInternal(
@@ -198,7 +209,13 @@ public final class AudioCapabilitiesReceiver {
       spatializer.release();
       spatializer = null;
     }
-    context.unregisterReceiver(hdmiAudioPlugBroadcastReceiver);
+    // RADIOTUNE PATCH: if the paired register call above failed, this receiver was
+    // never registered and unregisterReceiver throws IllegalArgumentException.
+    try {
+      context.unregisterReceiver(hdmiAudioPlugBroadcastReceiver);
+    } catch (RuntimeException e) {
+      Log.w("AudioCapsReceiver", "unregisterReceiver failed", e);
+    }
     if (externalSurroundSoundSettingObserver != null) {
       externalSurroundSoundSettingObserver.unregister();
     }

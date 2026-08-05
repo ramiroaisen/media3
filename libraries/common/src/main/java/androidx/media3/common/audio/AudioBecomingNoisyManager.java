@@ -22,10 +22,12 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.media.AudioManager;
 import android.os.Looper;
+import androidx.media3.common.util.BackgroundExecutor;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
+import java.util.concurrent.Executor;
 
 /**
  * Utility class to detect when audio is becoming noisy.
@@ -39,7 +41,7 @@ public final class AudioBecomingNoisyManager {
 
   private final Context context;
   private final AudioBecomingNoisyReceiver receiver;
-  private final HandlerWrapper backgroundHandler;
+  private final Executor backgroundExecutor;
 
   private boolean isEnabled;
 
@@ -65,7 +67,14 @@ public final class AudioBecomingNoisyManager {
       Listener listener,
       Clock clock) {
     this.context = context.getApplicationContext();
-    this.backgroundHandler = clock.createHandler(backgroundLooper, /* callback= */ null);
+    // RADIOTUNE PATCH: register/unregister run on the process-wide BackgroundExecutor
+    // instead of the player's playback looper (the backgroundLooper parameter). The
+    // playback thread dies when a player release times out, dropping a posted
+    // unregister and leaking the receiver — under the MediaLibraryService
+    // legacy-probe bind/destroy loop (androidx/media#3158) those leaks accumulate
+    // to the 1000-receiver process cap. The singleton executor thread never dies
+    // and is FIFO, so every register is followed by its unregister.
+    this.backgroundExecutor = BackgroundExecutor.get();
     this.receiver =
         new AudioBecomingNoisyReceiver(
             clock.createHandler(eventLooper, /* callback= */ null), listener);
@@ -84,7 +93,7 @@ public final class AudioBecomingNoisyManager {
       return;
     }
     if (enabled) {
-      backgroundHandler.post(
+      backgroundExecutor.execute(
           () -> {
             // RADIOTUNE PATCH: registerReceiver throws IllegalStateException when the
             // process has hit the 1000-receiver cap (receiver exhaustion caused by the
@@ -100,7 +109,7 @@ public final class AudioBecomingNoisyManager {
           });
       isEnabled = true;
     } else {
-      backgroundHandler.post(
+      backgroundExecutor.execute(
           () -> {
             // RADIOTUNE PATCH: if the paired register call above failed, this receiver
             // was never registered and unregisterReceiver throws IllegalArgumentException.

@@ -147,7 +147,16 @@ public final class NetworkTypeObserver {
   private void init(Context context) {
     IntentFilter filter = new IntentFilter();
     filter.addAction(ConnectivityManager.CONNECTIVITY_ACTION);
-    context.registerReceiver(new Receiver(), filter);
+    // RADIOTUNE PATCH: registerReceiver throws IllegalStateException when the process
+    // has hit the 1000-receiver cap (androidx/media#3158 receiver exhaustion). Degrade
+    // to a one-shot query — listeners get the current network type but no updates —
+    // instead of crashing the shared background thread.
+    try {
+      context.registerReceiver(new Receiver(), filter);
+    } catch (RuntimeException e) {
+      Log.w("NetworkTypeObserver", "registerReceiver failed, network type updates unavailable", e);
+      updateNetworkType(getNetworkTypeFromConnectivityManager(context));
+    }
   }
 
   private void removeClearedReferences() {

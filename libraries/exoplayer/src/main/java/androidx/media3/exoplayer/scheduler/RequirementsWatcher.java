@@ -30,6 +30,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 
@@ -107,13 +108,26 @@ public final class RequirementsWatcher {
       filter.addAction(Intent.ACTION_DEVICE_STORAGE_OK);
     }
     receiver = new DeviceStatusChangeReceiver();
-    context.registerReceiver(receiver, filter, /* broadcastPermission= */ null, handler);
+    // RADIOTUNE PATCH: registerReceiver throws IllegalStateException when the process
+    // has hit the 1000-receiver cap (androidx/media#3158 receiver exhaustion). Losing
+    // requirement updates is preferable to a fatal crash.
+    try {
+      context.registerReceiver(receiver, filter, /* broadcastPermission= */ null, handler);
+    } catch (RuntimeException e) {
+      Log.w("RequirementsWatcher", "registerReceiver failed", e);
+    }
     return notMetRequirements;
   }
 
   /** Stops watching for changes. */
   public void stop() {
-    context.unregisterReceiver(checkNotNull(receiver));
+    // RADIOTUNE PATCH: if the paired register call above failed, this receiver was
+    // never registered and unregisterReceiver throws IllegalArgumentException.
+    try {
+      context.unregisterReceiver(checkNotNull(receiver));
+    } catch (RuntimeException e) {
+      Log.w("RequirementsWatcher", "unregisterReceiver failed", e);
+    }
     receiver = null;
     if (SDK_INT >= 24 && networkCallback != null) {
       unregisterNetworkCallbackV24();
