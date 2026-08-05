@@ -24,6 +24,7 @@ import android.media.AudioManager;
 import android.os.Looper;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.HandlerWrapper;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 
 /**
@@ -84,12 +85,31 @@ public final class AudioBecomingNoisyManager {
     }
     if (enabled) {
       backgroundHandler.post(
-          () ->
+          () -> {
+            // RADIOTUNE PATCH: registerReceiver throws IllegalStateException when the
+            // process has hit the 1000-receiver cap (receiver exhaustion caused by the
+            // MediaLibraryService legacy-probe bind/destroy loop,
+            // https://github.com/androidx/media/issues/3158). Losing becoming-noisy
+            // events is preferable to a fatal crash.
+            try {
               context.registerReceiver(
-                  receiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)));
+                  receiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+            } catch (RuntimeException e) {
+              Log.w("AudioBecomingNoisy", "registerReceiver failed", e);
+            }
+          });
       isEnabled = true;
     } else {
-      backgroundHandler.post(() -> context.unregisterReceiver(receiver));
+      backgroundHandler.post(
+          () -> {
+            // RADIOTUNE PATCH: if the paired register call above failed, this receiver
+            // was never registered and unregisterReceiver throws IllegalArgumentException.
+            try {
+              context.unregisterReceiver(receiver);
+            } catch (RuntimeException e) {
+              Log.w("AudioBecomingNoisy", "unregisterReceiver failed", e);
+            }
+          });
       isEnabled = false;
     }
   }
