@@ -21,6 +21,7 @@ import static com.google.common.base.Preconditions.checkState;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 import android.annotation.SuppressLint;
+import android.app.ForegroundServiceStartNotAllowedException;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.Context;
@@ -33,6 +34,7 @@ import android.os.Looper;
 import android.os.Message;
 import android.util.Pair;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.concurrent.futures.CallbackToFutureAdapter;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
@@ -522,14 +524,46 @@ import java.util.concurrent.TimeoutException;
 
   @SuppressLint("InlinedApi") // Using compile time constant FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
   private void startForeground(MediaNotification mediaNotification) {
-    ContextCompat.startForegroundService(mediaSessionService, startSelfIntent);
-    Util.setForegroundServiceNotification(
-        mediaSessionService,
-        mediaNotification.notificationId,
-        mediaNotification.notification,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-        "mediaPlayback");
-    startedInForeground = true;
+    // RADIOTUNE PATCH: on API 31+ startForegroundService/startForeground throw
+    // ForegroundServiceStartNotAllowedException when the app is in a state where
+    // foreground-service starts are disallowed. The future-based updateNotification path
+    // forwards that to MediaSessionService, but the async provider-callback path
+    // (onNotificationUpdated, e.g. after a bitmap load) reaches here with no catch — a
+    // fatal crash in production. Degrade to a plain non-foreground notification instead:
+    // when an FGS start is disallowed playback can't legally start anyway; the point is
+    // not to crash the process.
+    try {
+      ContextCompat.startForegroundService(mediaSessionService, startSelfIntent);
+      Util.setForegroundServiceNotification(
+          mediaSessionService,
+          mediaNotification.notificationId,
+          mediaNotification.notification,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+          "mediaPlayback");
+      startedInForeground = true;
+    } catch (/* ForegroundServiceStartNotAllowedException */ IllegalStateException e) {
+      if (SDK_INT < 31 || !Api31.instanceOfForegroundServiceStartNotAllowedException(e)) {
+        throw e;
+      }
+      Log.w(TAG, "Failed to start foreground service, showing plain notification instead", e);
+      notificationManager.notify(mediaNotification.notificationId, mediaNotification.notification);
+      startedInForeground = false;
+    }
+  }
+
+  // RADIOTUNE PATCH: verifiable-on-older-dexers instanceof check, mirroring upstream's
+  // MediaButtonReceiver.Api31 holder for the same exception.
+  @RequiresApi(31)
+  private static final class Api31 {
+    private Api31() {}
+
+    /**
+     * Returns true if the passed exception is a {@link ForegroundServiceStartNotAllowedException}.
+     */
+    public static boolean instanceOfForegroundServiceStartNotAllowedException(
+        IllegalStateException e) {
+      return e instanceof ForegroundServiceStartNotAllowedException;
+    }
   }
 
   private static final class ControllerInfo {
