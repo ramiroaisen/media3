@@ -586,12 +586,26 @@ public abstract class MediaSessionService extends LifecycleService {
   private void stopSelfSafely() {
     Pair<Integer, Notification> shutdownNotification =
         getMediaNotificationManager().createShutdownNotification(/* context= */ this);
-    Util.setForegroundServiceNotification(
-        /* service= */ this,
-        /* notificationId= */ shutdownNotification.first,
-        /* notification= */ shutdownNotification.second,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-        /* foregroundServiceManifestType= */ "mediaPlayback");
+    // RADIOTUNE PATCH: the promotion only satisfies the startForegroundService() contract
+    // before stopping. On API 31+ it throws ForegroundServiceStartNotAllowedException when FGS
+    // starts are disallowed at that moment — uncaught here, a fatal crash in production through
+    // the stale-start-intent branch of onStartCommand (Play group b5f6fccecedb8dfc, which patch
+    // 3's MediaNotificationManager catch does not reach). The system clears the pending
+    // foreground requirement before refusing, so stopping without the promotion is safe: log
+    // and carry on with the shutdown.
+    try {
+      Util.setForegroundServiceNotification(
+          /* service= */ this,
+          /* notificationId= */ shutdownNotification.first,
+          /* notification= */ shutdownNotification.second,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+          /* foregroundServiceManifestType= */ "mediaPlayback");
+    } catch (IllegalStateException e) {
+      if (SDK_INT < 31 || !(e instanceof ForegroundServiceStartNotAllowedException)) {
+        throw e;
+      }
+      Log.w(TAG, "Failed to promote the stopping service to the foreground", e);
+    }
     getMediaNotificationManager().disableUserEngagedTimeout();
     Util.stopForeground(/* service= */ this, /* removeNotification= */ true);
     stopSelf();
